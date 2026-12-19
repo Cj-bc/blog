@@ -10,68 +10,86 @@ on:
         required: true
         type: number
 
+# Values from the issue, the pull request (its branch name) and earlier steps are passed to
+# the scripts through environment variables, never with `${{ }}` inside `run:`, so that
+# they can't be read as shell code.
+permissions: {}
+
 jobs:
   sync-pr:
     runs-on: ubuntu-latest
-    if: |
-      github.event.issue.author_association == 'OWNER'
-      || github.event_name == 'workflow_dispatch'
+    # A step that only runs `exit 0` doesn't stop the job, so the label is checked here.
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.issue.author_association == 'OWNER'
+          && contains(github.event.issue.labels.*.name, 'automation/new-post'))
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Check issue labels
-        if: |
-          github.event_name == 'issues'
-          && !contains(github.event.issue.labels.*.name, 'automation/new-post')
-        run: |
-          echo "Issue doesn't have 'automation/new-post' label, skipping"
-          exit 0
-
       - name: Set issue number
         id: issue_info
+        env:
+          ISSUE_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.issue_number || github.event.issue.number }}
         run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            issue_number="${{ inputs.issue_number }}"
-          else
-            issue_number="${{ github.event.issue.number }}"
+          if ! [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Not an issue number: $ISSUE_NUMBER"
+            exit 1
           fi
-          echo "issue_number=$issue_number" >> "$GITHUB_OUTPUT"
+          echo "issue_number=$ISSUE_NUMBER" >> "$GITHUB_OUTPUT"
 
       - name: Find associated PR
         id: find_pr
+        env:
+          ISSUE_NUMBER: ${{ steps.issue_info.outputs.issue_number }}
         run: |
-          # Find PR that closes this issue
-          pr_number=$(gh pr list --search "Closes #${{ steps.issue_info.outputs.issue_number }}" --state all --json number --jq '.[0].number')
+          # Find the PR that closes this issue. Only PRs from a new_post/ branch of this
+          # repository count: anyone can open a PR whose body says "Closes #N".
+          pr=$(gh pr list --search "Closes #${ISSUE_NUMBER}" --state all \
+            --json number,headRefName,state,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not) | select(.headRefName | startswith("new_post/"))] | .[0] // empty')
 
-          if [ -z "$pr_number" ] || [ "$pr_number" == "null" ]; then
-            echo "No PR found for issue #${{ steps.issue_info.outputs.issue_number }}. Skipping..."
+          if [ -z "$pr" ]; then
+            echo "No PR found for issue #${ISSUE_NUMBER}. Skipping..."
             exit 2
           fi
 
-          echo "pr_number=$pr_number" >> "$GITHUB_OUTPUT"
+          pr_number=$(jq -r '.number' <<< "$pr")
+          branch=$(jq -r '.headRefName' <<< "$pr")
+          state=$(jq -r '.state' <<< "$pr")
+          if ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
+            echo "::error::Unexpected branch name of PR #${pr_number}"
+            exit 1
+          fi
 
-          # Get PR branch name
-          branch=$(gh pr view "$pr_number" --json headRefName --jq '.headRefName')
-          echo "branch=$branch" >> "$GITHUB_OUTPUT"
-
-          # Get PR state to check if it's still open
-          state=$(gh pr view "$pr_number" --json state --jq '.state')
-          echo "state=$state" >> "$GITHUB_OUTPUT"
+          {
+            echo "pr_number=$pr_number"
+            echo "branch=$branch"
+            echo "state=$state"
+          } >> "$GITHUB_OUTPUT"
 
           echo "Found PR #$pr_number on branch $branch (state: $state)"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create status comment
         id: status_comment
+        env:
+          ISSUE_NUMBER: ${{ steps.issue_info.outputs.issue_number }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           comment_body="## 🔄 PR Sync Status
 
           **Status:** 🟡 In Progress
           **Started:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
-          **Workflow Run:** [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+          **Workflow Run:** [#${RUN_NUMBER}](${RUN_URL})
 
           ### Progress
           - ✅ Workflow triggered
@@ -80,65 +98,72 @@ jobs:
           ---
           *This comment will be updated as the sync progresses*"
 
-          comment_id=$(gh api repos/${{ github.repository }}/issues/${{ steps.issue_info.outputs.issue_number }}/comments \
+          comment_id=$(gh api "repos/${REPOSITORY}/issues/${ISSUE_NUMBER}/comments" \
             -f body="$comment_body" \
             --jq '.id')
 
           echo "comment_id=$comment_id" >> "$GITHUB_OUTPUT"
           echo "Created status comment with ID: $comment_id"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Update status - PR found
         if: always() && steps.status_comment.outputs.comment_id
+        env:
+          COMMENT_ID: ${{ steps.status_comment.outputs.comment_id }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr_number }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           # Fetch current comment body
-          current_body=$(gh api repos/${{ github.repository }}/issues/comments/${{ steps.status_comment.outputs.comment_id }} --jq '.body')
+          current_body=$(gh api "repos/${REPOSITORY}/issues/comments/${COMMENT_ID}" --jq '.body')
 
           # Use sed to replace the "Searching for associated PR" line with PR found
-          updated_body=$(echo "$current_body" | sed "s|- 🔄 Searching for associated PR\.\.\.|- ✅ Found PR [#${{ steps.find_pr.outputs.pr_number }}](${{ github.server_url }}/${{ github.repository }}/pull/${{ steps.find_pr.outputs.pr_number }})|")
+          updated_body=$(echo "$current_body" | sed "s|- 🔄 Searching for associated PR\.\.\.|- ✅ Found PR [#${PR_NUMBER}](${SERVER_URL}/${REPOSITORY}/pull/${PR_NUMBER})|")
 
           # Append new progress line before the separator
           updated_body=$(echo "$updated_body" | sed "/^---$/i - 🔄 Checking PR status...")
 
-          gh api repos/${{ github.repository }}/issues/comments/${{ steps.status_comment.outputs.comment_id }} \
+          gh api "repos/${REPOSITORY}/issues/comments/${COMMENT_ID}" \
             -X PATCH \
             -f body="$updated_body"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check if PR is still open
         if: steps.find_pr.outputs.state != 'OPEN'
+        env:
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr_number }}
+          STATE: ${{ steps.find_pr.outputs.state }}
         run: |
-          echo "PR #${{ steps.find_pr.outputs.pr_number }} is not open (state: ${{ steps.find_pr.outputs.state }})"
+          echo "PR #${PR_NUMBER} is not open (state: ${STATE})"
           echo "Skipping sync as PR is already merged or closed"
           exit 0
 
       - name: Checkout PR branch
+        env:
+          BRANCH: ${{ steps.find_pr.outputs.branch }}
         run: |
-          git fetch origin "${{ steps.find_pr.outputs.branch }}"
-          git checkout "${{ steps.find_pr.outputs.branch }}"
+          git fetch origin "$BRANCH"
+          git checkout "$BRANCH"
 
       - name: Get issue details
         id: issue_details
+        env:
+          ISSUE_NUMBER: ${{ steps.issue_info.outputs.issue_number }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            issue_body=$(gh issue view "${{ steps.issue_info.outputs.issue_number }}" --json body --jq '.body')
+          if [ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]; then
+            issue_body=$(gh issue view "$ISSUE_NUMBER" --json body --jq '.body')
           else
             issue_body=$ISSUE_BODY
           fi
 
           # Save to file to handle multiline content
-          echo "$issue_body" > /tmp/issue_body.txt
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ISSUE_BODY: ${{ github.event.issue.body }}
+          echo "$issue_body" > "$RUNNER_TEMP/issue_body.txt"
 
       - name: Get filename from branch commits
         id: define_filename
+        env:
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr_number }}
         run: |
           # Get the base branch to compare against
-          base_branch=$(gh pr view "${{ steps.find_pr.outputs.pr_number }}" --json baseRefName --jq '.baseRefName')
+          base_branch=$(gh pr view "$PR_NUMBER" --json baseRefName --jq '.baseRefName')
 
           # Find files added or modified in posts/ directory
           post_file=$(git diff --name-only "origin/${base_branch}...HEAD" -- posts/ | head -1)
@@ -152,13 +177,13 @@ jobs:
           filename=$(basename "$post_file" .md)
           echo "filename=$filename" >> "$GITHUB_OUTPUT"
           echo "Found post file from commits: $post_file"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Update post content
+        env:
+          FILENAME: ${{ steps.define_filename.outputs.filename }}
         run: |
-          issue_body=$(cat /tmp/issue_body.txt)
-          filepath="posts/${{ steps.define_filename.outputs.filename }}.md"
+          issue_body=$(cat "$RUNNER_TEMP/issue_body.txt")
+          filepath="posts/${FILENAME}.md"
 
           if [ ! -f "$filepath" ]; then
             echo "Error: Post file $filepath not found"
@@ -168,7 +193,7 @@ jobs:
           # Update the file with new content, preserving the frontmatter structure
           # Update modDatetime to current time (only in frontmatter)
           printf "%s" "${issue_body}" | awk -v dt="$(TZ=-9 date --rfc-3339='seconds')" '
-            BEGIN { 
+            BEGIN {
               frontmatter_count=0
               print "---"
             }
@@ -183,27 +208,32 @@ jobs:
             }
             { print }
           ' > "$filepath"
-          cat <(echo "::debug::Awk proceeded content\n") $filepath
+          echo "::debug::Awk proceeded content"
+          cat "$filepath"
           echo "Updated $filepath with latest issue content"
 
       - name: Update status - syncing content
         if: always() && steps.status_comment.outputs.comment_id
+        env:
+          COMMENT_ID: ${{ steps.status_comment.outputs.comment_id }}
         run: |
           # Fetch current comment body
-          current_body=$(gh api repos/${{ github.repository }}/issues/comments/${{ steps.status_comment.outputs.comment_id }} --jq '.body')
+          current_body=$(gh api "repos/${REPOSITORY}/issues/comments/${COMMENT_ID}" --jq '.body')
 
           # Replace "Checking PR status" with completed steps and add new progress
           updated_body=$(echo "$current_body" | sed "s|- 🔄 Checking PR status\.\.\.|- ✅ PR is open and ready for updates|")
           updated_body=$(echo "$updated_body" | sed "/^---$/i - ✅ Retrieved post file from branch\n- ✅ Updated post content\n- 🔄 Committing and pushing changes...")
 
-          gh api repos/${{ github.repository }}/issues/comments/${{ steps.status_comment.outputs.comment_id }} \
+          gh api "repos/${REPOSITORY}/issues/comments/${COMMENT_ID}" \
             -X PATCH \
             -f body="$updated_body"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Commit and push changes
         id: commit_changes
+        env:
+          FILENAME: ${{ steps.define_filename.outputs.filename }}
+          ISSUE_NUMBER: ${{ steps.issue_info.outputs.issue_number }}
+          BRANCH: ${{ steps.find_pr.outputs.branch }}
         run: |
           git config user.name github-actions
           git config user.email github-actions@github.com
@@ -212,19 +242,28 @@ jobs:
             echo "No changes to commit"
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
           else
-            git add "posts/${{ steps.define_filename.outputs.filename }}.md"
-            git commit -m "chore: sync post with issue #${{ steps.issue_info.outputs.issue_number }} updates"
-            git push origin "${{ steps.find_pr.outputs.branch }}"
+            git add -- "posts/${FILENAME}.md"
+            git commit -m "chore: sync post with issue #${ISSUE_NUMBER} updates"
+            git push origin "$BRANCH"
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
             echo "Changes committed and pushed successfully"
           fi
 
       - name: Update final status
         if: always() && steps.status_comment.outputs.comment_id
+        env:
+          COMMENT_ID: ${{ steps.status_comment.outputs.comment_id }}
+          JOB_STATUS: ${{ job.status }}
+          HAS_CHANGES: ${{ steps.commit_changes.outputs.has_changes }}
+          FIND_PR_OUTCOME: ${{ steps.find_pr.outcome }}
+          PR_STATE: ${{ steps.find_pr.outputs.state }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr_number }}
+          DEFINE_FILENAME_OUTCOME: ${{ steps.define_filename.outcome }}
+          COMMIT_CHANGES_OUTCOME: ${{ steps.commit_changes.outcome }}
         run: |
           # Determine final status
-          if [ "${{ job.status }}" == "success" ]; then
-            if [ "${{ steps.commit_changes.outputs.has_changes }}" == "true" ]; then
+          if [ "$JOB_STATUS" == "success" ]; then
+            if [ "$HAS_CHANGES" == "true" ]; then
               status_emoji="🟢"
               status_text="Success"
               result_message="✅ PR has been updated with your changes!"
@@ -235,24 +274,24 @@ jobs:
               result_message="ℹ️ No changes detected between issue and PR"
               final_progress="- ℹ️ No changes needed"
             fi
-          elif [ "${{ job.status }}" == "failure" ]; then
+          elif [ "$JOB_STATUS" == "failure" ]; then
             status_emoji="🔴"
             status_text="Failed"
             final_progress="- ❌ Workflow failed"
 
             # Determine failure reason
-            if [ "${{ steps.find_pr.outcome }}" == "failure" ]; then
+            if [ "$FIND_PR_OUTCOME" == "failure" ]; then
               result_message="❌ Failed to find associated PR. Make sure a PR exists for this issue."
-            elif [ "${{ steps.find_pr.outputs.state }}" != "OPEN" ] && [ -n "${{ steps.find_pr.outputs.state }}" ]; then
-              result_message="⚠️ PR #${{ steps.find_pr.outputs.pr_number }} is not open (state: ${{ steps.find_pr.outputs.state }}). Sync skipped."
+            elif [ "$PR_STATE" != "OPEN" ] && [ -n "$PR_STATE" ]; then
+              result_message="⚠️ PR #${PR_NUMBER} is not open (state: ${PR_STATE}). Sync skipped."
               status_emoji="🟡"
               status_text="Skipped"
-            elif [ "${{ steps.define_filename.outcome }}" == "failure" ]; then
+            elif [ "$DEFINE_FILENAME_OUTCOME" == "failure" ]; then
               result_message="❌ Failed to find post file in branch commits"
-            elif [ "${{ steps.commit_changes.outcome }}" == "failure" ]; then
+            elif [ "$COMMIT_CHANGES_OUTCOME" == "failure" ]; then
               result_message="❌ Failed to commit or push changes"
             else
-              result_message="❌ Workflow failed. Check the [workflow logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details."
+              result_message="❌ Workflow failed. Check the [workflow logs](${RUN_URL}) for details."
             fi
           else
             status_emoji="⚪"
@@ -262,7 +301,7 @@ jobs:
           fi
 
           # Fetch current comment body
-          current_body=$(gh api repos/${{ github.repository }}/issues/comments/${{ steps.status_comment.outputs.comment_id }} --jq '.body')
+          current_body=$(gh api "repos/${REPOSITORY}/issues/comments/${COMMENT_ID}" --jq '.body')
 
           # Use sed/awk to update only necessary parts
           updated_body=$(echo "$current_body" | sed "s/^\*\*Status:\*\* 🟡 In Progress$/\*\*Status:\*\* $status_emoji $status_text/")
@@ -286,8 +325,6 @@ jobs:
           # Replace footer message
           updated_body=$(echo "$updated_body" | sed "s/\*This comment will be updated as the sync progresses\*/\*Workflow completed\*/")
 
-          gh api repos/${{ github.repository }}/issues/comments/${{ steps.status_comment.outputs.comment_id }} \
+          gh api "repos/${REPOSITORY}/issues/comments/${COMMENT_ID}" \
             -X PATCH \
             -f body="$updated_body"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

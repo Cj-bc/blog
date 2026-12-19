@@ -8,17 +8,32 @@ on:
         required: false
         default: 'source'
 
+permissions: {}
+
 jobs:
   update-submodule:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # The input and the submodule's commit message are passed through environment
+    # variables, never with `${{ }}` inside `run:`.
+    env:
+      BRANCH: ${{ inputs.branch }}
 
     steps:
+      - name: Check the branch name
+        run: |
+          if ! git check-ref-format --branch "$BRANCH" >/dev/null 2>&1; then
+            echo "::error::Not a valid branch name: $BRANCH"
+            exit 1
+          fi
+
       - name: Checkout repository
-        uses: actions/checkout@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           submodules: true
-          ref: ${{ github.event.inputs.branch }}
+          ref: ${{ inputs.branch }}
 
       - name: Configure Git
         run: |
@@ -41,8 +56,8 @@ jobs:
           LATEST_COMMIT=$(git rev-parse origin/my-blog-branch)
 
           # Store commit hashes for later use
-          echo "current_commit=${CURRENT_COMMIT}" >> $GITHUB_OUTPUT
-          echo "latest_commit=${LATEST_COMMIT}" >> $GITHUB_OUTPUT
+          echo "current_commit=${CURRENT_COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "latest_commit=${LATEST_COMMIT}" >> "$GITHUB_OUTPUT"
 
           # Check if update is needed
           if [ "$CURRENT_COMMIT" != "$LATEST_COMMIT" ]; then
@@ -50,36 +65,39 @@ jobs:
             git checkout origin/my-blog-branch
             cd ..
             git add astro-ink
-            echo "has_changes=true" >> $GITHUB_OUTPUT
-
-            # Get the commit message from the latest commit in submodule
-            cd astro-ink
-            COMMIT_MSG=$(git log -1 --pretty=format:"%s")
-            echo "commit_message=${COMMIT_MSG}" >> $GITHUB_OUTPUT
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
           else
             echo "Submodule is already up to date."
-            echo "has_changes=false" >> $GITHUB_OUTPUT
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Commit and push changes
         if: steps.update.outputs.has_changes == 'true'
+        env:
+          CURRENT_COMMIT: ${{ steps.update.outputs.current_commit }}
+          LATEST_COMMIT: ${{ steps.update.outputs.latest_commit }}
         run: |
-          git commit -m "$(cat <<'EOF'
+          # Read the subject here rather than passing it through a step output.
+          commit_message=$(git -C astro-ink log -1 --pretty=format:"%s")
+          git commit -F - <<EOF
           Update astro-ink submodule to latest my-blog-branch
 
-          Updated to commit ${{ steps.update.outputs.latest_commit }} which includes: ${{ steps.update.outputs.commit_message }}
+          Updated to commit ${LATEST_COMMIT} which includes: ${commit_message}
 
-          Previous commit: ${{ steps.update.outputs.current_commit }}
+          Previous commit: ${CURRENT_COMMIT}
           EOF
-          )"
-          git push origin ${{ github.event.inputs.branch }}
+          git push origin "HEAD:refs/heads/${BRANCH}"
 
       - name: Report status
+        env:
+          HAS_CHANGES: ${{ steps.update.outputs.has_changes }}
+          CURRENT_COMMIT: ${{ steps.update.outputs.current_commit }}
+          LATEST_COMMIT: ${{ steps.update.outputs.latest_commit }}
         run: |
-          if [ "${{ steps.update.outputs.has_changes }}" == "true" ]; then
+          if [ "$HAS_CHANGES" == "true" ]; then
             echo "✅ Submodule updated successfully!"
-            echo "Previous commit: ${{ steps.update.outputs.current_commit }}"
-            echo "Latest commit: ${{ steps.update.outputs.latest_commit }}"
+            echo "Previous commit: ${CURRENT_COMMIT}"
+            echo "Latest commit: ${LATEST_COMMIT}"
           else
             echo "ℹ️ No updates needed - submodule is already at the latest commit."
           fi

@@ -6,54 +6,63 @@ on:
   issue_comment:
     types: [created]
 
+# `/test` runs the code of the pull request in the context of this repository, so the job
+# that runs it gets a read-only token and keeps no credentials in .git. Only the comment
+# job, which runs none of that code, may write.
+permissions: {}
+
 jobs:
   validate:
     name: Validate PR
     runs-on: ubuntu-latest
-    # Only run on PR comments with /test from repository owner
-    if: |
-      (github.event_name == 'pull_request') ||
-      (github.event_name == 'issue_comment' &&
-       github.event.issue.pull_request &&
-       contains(github.event.comment.body, '/test') &&
-       github.event.comment.user.login == github.repository_owner)
+    # Only run on PR comments starting with /test from the repository owner
+    if: >-
+      github.event_name == 'pull_request'
+      || (github.event_name == 'issue_comment'
+          && github.event.issue.pull_request
+          && startsWith(github.event.comment.body, '/test')
+          && github.event.comment.author_association == 'OWNER')
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
           # For issue_comment events, checkout the PR branch
           ref: ${{ github.event_name == 'issue_comment' && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '18'
+          node-version: '24'
 
       - name: Run make test
         run: make test
 
-      - name: Comment on PR (success)
-        if: success() && github.event_name == 'issue_comment'
-        uses: actions/github-script@v6
+  comment:
+    name: Comment the result
+    needs: validate
+    if: always() && github.event_name == 'issue_comment' && needs.validate.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Comment on PR
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          RESULT: ${{ needs.validate.result }}
         with:
           script: |
-            github.rest.issues.createComment({
+            const body = process.env.RESULT === 'success'
+              ? '✅ Tests passed successfully!'
+              : '❌ Tests failed. Please check the workflow logs for details.';
+            await github.rest.issues.createComment({
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
-              body: '✅ Tests passed successfully!'
-            })
-
-      - name: Comment on PR (failure)
-        if: failure() && github.event_name == 'issue_comment'
-        uses: actions/github-script@v6
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: '❌ Tests failed. Please check the workflow logs for details.'
-            })
+              body,
+            });

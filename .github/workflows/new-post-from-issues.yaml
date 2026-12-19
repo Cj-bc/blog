@@ -5,27 +5,52 @@ on:
     types: [created]
   workflow_dispatch:
 
+# Every value taken from the issue or the comment (title, body, ...) is passed to the
+# scripts through environment variables, never with `${{ }}` inside `run:`, so that it
+# can't be read as shell code.
+permissions: {}
+
 jobs:
   publish:
     runs-on: ubuntu-latest
-    if: |
-      github.event.issue.author_association == 'OWNER'
+    # A step that only runs `exit 0` doesn't stop the job, so every condition is checked here.
+    if: >-
+      github.event.issue.pull_request == null
+      && github.event.issue.author_association == 'OWNER'
       && github.event.comment.author_association == 'OWNER'
+      && contains(github.event.issue.labels.*.name, 'automation/new-post')
+      && github.event.comment.body == '/p'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Check issue labels
-        if: contains(github.event.issue.labels.*.name, 'automation/new-post') != true
-        run: exit 0
-      - name: Check command
-        if: github.event.comment.body != '/p'
-        run: exit 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Define title
         id: define_title
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
         run: |
-          title=$(echo "${{ github.event.issue.title }}" | sed -r 's/([a-z0-9])([A-Z])/\1-\2/g; s/[ \'"]/-/g' | tr '[A-Z]' '[a-z]')
-          echo "title=$title" >> "$GITHUB_OUTPUT"
-          echo "filename=$(TZ=-9 date --rfc-3339='date')_${title}.md" >> "$GITHUB_OUTPUT"
+          # camelCase -> camel-Case, then spaces, quotes and path separators -> '-', then lower case.
+          title=$(printf '%s' "$ISSUE_TITLE" \
+            | sed -E 's/([a-z0-9])([A-Z])/\1-\2/g' \
+            | tr " '\"/\\\\" '-----' \
+            | tr '[:upper:]' '[:lower:]')
+          if [ -z "$title" ] || [[ "$title" == .* ]] \
+            || ! git check-ref-format --branch "new_post/$title" >/dev/null 2>&1; then
+            echo "::error::The issue title doesn't make a valid file and branch name: $title"
+            exit 1
+          fi
+          {
+            echo "title=$title"
+            echo "filename=$(TZ=-9 date --rfc-3339='date')_${title}.md"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Create Content File
+        env:
+          BODY: ${{ github.event.issue.body }}
+          FILENAME: ${{ steps.define_title.outputs.filename }}
         run: |
           printf "%s" "${BODY}" | awk -v dt="$(TZ=-9 date +'%Y-%m-%d %a %H:%M')" '
             BEGIN {
@@ -38,37 +63,49 @@ jobs:
               next
             }
             { print }
-          ' >> posts/${{ steps.define_title.outputs.filename }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BODY: ${{ github.event.issue.body }}
+          ' >> "posts/${FILENAME}"
+
       - name: Commit Content File
         id: commit_file
+        env:
+          TITLE: ${{ steps.define_title.outputs.title }}
+          FILENAME: ${{ steps.define_title.outputs.filename }}
         run: |
-            git config user.name github-actions
-            git config user.email github-actions@github.com
+          git config user.name github-actions
+          git config user.email github-actions@github.com
 
-            branch="new_post/${{ steps.define_title.outputs.title }}"
-            git switch -c $branch
-            git add *
-            git commit -m "feat: new post"
-            git push origin "$branch"
-            echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          branch="new_post/${TITLE}"
+          git switch -c "$branch"
+          git add -- "posts/${FILENAME}"
+          git commit -m "feat: new post"
+          git push origin "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
       - name: Create PullRequest
         id: create_pr
-        run: |
-          pr_url=$(gh pr create --title "${{ github.event.issue.title }}" --body "Closes \#${{ github.event.issue.number}}" --base source --head ${{ steps.commit_file.outputs.branch }})
-          echo "pr_url=${pr_url}" >> "$GITHUB_OUTPUT"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Comment progress on issue (success)
-        if: success()
-        run: gh issue comment "${{ github.event.issue.number }}" --body "Converted to PR successfully✨\n${{ steps.create_pr.outputs.pr_url }}"
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          BRANCH: ${{ steps.commit_file.outputs.branch }}
+        run: |
+          pr_url=$(gh pr create --title "$ISSUE_TITLE" --body "Closes #${ISSUE_NUMBER}" --base source --head "$BRANCH")
+          echo "pr_url=${pr_url}" >> "$GITHUB_OUTPUT"
+
+      - name: Comment progress on issue (success)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PR_URL: ${{ steps.create_pr.outputs.pr_url }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body "Converted to PR successfully✨
+          ${PR_URL}"
 
       - name: Comment progress on issue (failure)
         if: failure()
-        run: gh issue comment "${{ github.event.issue.number }}" --body "Failed to convert to PR:;(∩´﹏`∩);:"
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          MESSAGE: "Failed to convert to PR:;(∩´﹏`∩);:"
+        run: gh issue comment "$ISSUE_NUMBER" --body "$MESSAGE"
