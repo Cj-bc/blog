@@ -4,36 +4,70 @@ on:
     branches: [source]
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
-  runPublish:
-    name: run publish
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v3
-      - name: run publish
-        run: |
-          git config user.name github-actions
-          git config user.email github-actions@github.com
-          git switch source
-          make check
-          make blog-publish
-          git push origin publish
-      - uses: actions/upload-pages-artifact@v3
+          ref: ${{ github.event_name == 'push' && github.sha || 'source' }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+      - run: make check
+      - run: make blog-build
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: site
+          path: _site/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-pages-artifact@v5.0.0
         with:
           path: "_site/"
+
+  push:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: publish
+          path: destination
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: site
+          path: site
+      - name: Commit static files
+        working-directory: destination
+        run: |
+          rsync -r --exclude='.git' --exclude='.github' ../site/ ./
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "auto commit: new build"
+            git push origin HEAD:refs/heads/publish
+          fi
+
   deploy:
     permissions:
       pages: write
       id-token: write
     runs-on: ubuntu-latest
-    needs: runPublish
+    needs: push
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Deply to Github Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5.0.1
