@@ -1,6 +1,6 @@
 # CLAUDE.md - AI Assistant Guide for Blog Repository
 
-**Last Updated**: 2026-05-20
+**Last Updated**: 2026-12-24
 **Repository**: Personal blog built with Astro
 
 ## Overview
@@ -9,7 +9,7 @@ This is a personal blog repository built with Astro. The repository uses a dual-
 
 ### Tech Stack
 
-- **Frontend/Build**: Astro (via git submodule `astro-ink`)
+- **Frontend/Build**: Astro (source in `site/`)
 - **Content**: Org-mode (.org) and Markdown (.md) files - both formats supported
 - **Package Manager**: npm (Node.js)
 - **Development Environment**: Nix (flake.nix available)
@@ -20,7 +20,7 @@ This is a personal blog repository built with Astro. The repository uses a dual-
 /
 ├── posts/              # Blog posts (130+ files in .org and .md formats)
 ├── drafts/             # Draft posts not yet published
-├── astro-ink/          # Git submodule - Astro blog theme
+├── site/               # Astro site (originally forked from the astro-ink theme)
 ├── images/             # Image assets for posts
 ├── .github/workflows/  # GitHub Actions automation
 ├── Makefile            # Build and publish commands
@@ -64,11 +64,10 @@ make test             # Run tests (alias for blog-build)
 
 ### Build Process (`make blog-build`)
 
-1. Updates git submodules (`git submodule update --init`)
-2. Copies posts (`*.org`, `*.md`) to `astro-ink/src/content/blog/`
-3. Installs npm dependencies in astro-ink
-4. Builds Astro site (`npm run build`)
-5. Copies output to `_site/` directory
+1. Installs npm dependencies in `site/` (`npm ci`, only when `package-lock.json` changed)
+2. Copies posts (`*.org`, `*.md`) to `site/src/content/blog/`
+3. Builds Astro site (`npm run build`)
+4. Copies output to `_site/` directory
 
 ### Publish Process (`make blog-publish`)
 
@@ -191,28 +190,18 @@ Post content in Markdown format...
   1. Runs `make test`
   2. Comments success/failure status on PR
 
-#### 5. **update-astro-ink-submodule.yaml** - Update Submodule
-- **Trigger**: Manual or scheduled
-- **Actions**: Updates the astro-ink submodule to latest version
-
 ### Testing PRs
 
 Comment `/test` on a PR to trigger validation workflow.
 
-## Git Submodule: astro-ink
+## Astro Site: site/
 
-### Details
-- **URL**: https://github.com/Cj-bc/astro-ink
-- **Branch**: `my-blog-branch`
-- **Location**: `./astro-ink`
+`site/` holds the whole Astro project (components, layouts, styles, config). It started as a copy of the
+[astro-ink](https://github.com/one-aalam/astro-ink) theme (MIT, see `site/LICENSE`) and is maintained here directly.
 
-### Updating Submodule
-
-```bash
-git submodule update --init                    # Initialize
-git submodule update --remote astro-ink        # Update to latest
-cd astro-ink && git checkout my-blog-branch    # Ensure correct branch
-```
+- Icons are local: `<Icon pack="mdi" name="x" />` reads `site/src/icons/mdi/x.svg`. Add the SVG there to use a new icon.
+- The `/media` page reads `site/src/data/astro-media.json`.
+- Posts are copied into `site/src/content/blog/` at build time and are git-ignored there. Edit them in `posts/`.
 
 ## Development Workflows for AI Assistants
 
@@ -250,8 +239,7 @@ cd astro-ink && git checkout my-blog-branch    # Ensure correct branch
    - Branch name must start with `claude/` and end with matching session ID
 
 2. **Before making changes:**
-   - Update submodules: `git submodule update --init`
-   - Install dependencies: `cd astro-ink && npm install`
+   - Install dependencies: `cd site && npm ci`
 
 3. **After making changes:**
    - Test build: `make test` or `make blog-build`
@@ -267,9 +255,9 @@ cd astro-ink && git checkout my-blog-branch    # Ensure correct branch
 
 ### Working with Astro Code
 
-**Commands** (run from `astro-ink/` directory):
+**Commands** (run from `site/` directory):
 ```bash
-npm install              # Install dependencies
+npm ci                   # Install dependencies
 npm run dev             # Development server
 npm run build           # Production build
 npm run preview         # Preview build
@@ -277,7 +265,7 @@ npm run preview         # Preview build
 
 ### Working with Styles
 
-Astro handles all styling through the `astro-ink` submodule. Custom styles are managed within the Astro project structure.
+Styles live in the Astro project: `site/src/styles/` and `site/tailwind.*.cjs`.
 
 ## File Naming Conventions
 
@@ -300,29 +288,27 @@ Astro handles all styling through the `astro-ink` submodule. Custom styles are m
 
 ### DO
 
-1. **Always check git submodule status** before building
-2. **Run `make test`** before creating PRs
-3. **Use proper branch naming** for Claude branches (`claude/claude-md-*`)
-4. **Update metadata** when modifying posts (especially `modDatetime`)
-5. **Follow frontmatter structure** exactly for new posts
-6. **Use GitHub Issue workflow** for creating new posts when appropriate
-7. **Check workflow status** after pushing to ensure CI passes
-8. **Read existing posts** for style and format reference
-9. **Preserve existing metadata fields** when editing posts
-10. **Use retry logic** for git operations (up to 4 times with exponential backoff)
+1. **Run `make test`** before creating PRs
+2. **Use proper branch naming** for Claude branches (`claude/claude-md-*`)
+3. **Update metadata** when modifying posts (especially `modDatetime`)
+4. **Follow frontmatter structure** exactly for new posts
+5. **Use GitHub Issue workflow** for creating new posts when appropriate
+6. **Check workflow status** after pushing to ensure CI passes
+7. **Read existing posts** for style and format reference
+8. **Preserve existing metadata fields** when editing posts
+9. **Use retry logic** for git operations (up to 4 times with exponential backoff)
 
 ### DON'T
 
 1. **Never push directly to `source` or `publish` branches**
-2. **Don't modify the astro-ink submodule** without explicit permission
-3. **Don't change the build process** without understanding the full workflow
-4. **Don't remove metadata fields** from existing posts
-5. **Don't create posts without proper frontmatter**
-6. **Don't skip `make test`** before creating PRs
-7. **Don't use incorrect branch naming** (push will fail with 403)
-8. **Don't commit generated files** (_site/, node_modules/)
-9. **Don't break the automation workflows** (they're critical for content management)
-10. **Don't modify .github/workflows/** without careful consideration
+2. **Don't change the build process** without understanding the full workflow
+3. **Don't remove metadata fields** from existing posts
+4. **Don't create posts without proper frontmatter**
+5. **Don't skip `make test`** before creating PRs
+6. **Don't use incorrect branch naming** (push will fail with 403)
+7. **Don't commit generated files** (_site/, node_modules/)
+8. **Don't break the automation workflows** (they're critical for content management)
+9. **Don't modify .github/workflows/** without careful consideration
 
 ### Common Tasks Quick Reference
 
@@ -331,9 +317,6 @@ Astro handles all styling through the `astro-ink` submodule. Custom styles are m
 touch posts/$(date +%Y-%m-%d)-my-new-post.md
 # Add frontmatter and content (see Astro Frontmatter Format section)
 make test
-
-# Update submodule
-git submodule update --init --remote
 
 # Build site locally
 make blog-build
@@ -347,20 +330,14 @@ make blog-publish
 
 ### Build Failures
 
-**Submodule not initialized:**
-```bash
-git submodule update --init
-```
-
 **npm dependencies missing:**
 ```bash
-cd astro-ink && npm install
+cd site && npm ci
 ```
 
 **Astro build fails:**
 - Check for syntax errors in post frontmatter
 - Ensure all post files have valid frontmatter (.md uses YAML, .org uses Org properties)
-- Check `astro-ink` submodule is properly initialized
 
 ### Workflow Failures
 
@@ -371,7 +348,6 @@ cd astro-ink && npm install
 
 **Publish workflow fails:**
 - Usually due to build errors
-- Check submodule status
 - Verify npm dependencies
 
 **Issue-to-PR automation fails:**
@@ -390,7 +366,6 @@ cd astro-ink && npm install
 
 ### Repository Links
 - **Main Repo**: https://github.com/Cj-bc/blog
-- **Astro Ink Submodule**: https://github.com/Cj-bc/astro-ink
 
 ### Documentation
 - Astro: https://docs.astro.build/
