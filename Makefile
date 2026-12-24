@@ -4,21 +4,21 @@ NPX := $(shell which npx)
 
 # ---------- File dependencies ----------
 
-astro-ink/node_modules: astro-ink
-	git submodule update --init
-	cd astro-ink && npm install
+site/node_modules: site/package-lock.json
+	cd site && npm ci
+	touch site/node_modules
 
 # ---------- Commands ----------
 test: blog-build
 
-check: astro-ink/node_modules
-	cd astro-ink && npx astro --version
-	cd astro-ink && npm run check
+check: site/node_modules
+	cd site && npx astro --version
+	cd site && npm run check
 
-blog-build: astro-ink/node_modules
-	shopt -s nullglob; cp posts/*.{org,md} astro-ink/src/content/blog/
-	cd astro-ink && npm run build
-	cp -r astro-ink/dist ./_site
+blog-build: site/node_modules
+	shopt -s nullglob; cp posts/*.{org,md} site/src/content/blog/
+	cd site && npm run build
+	cp -r site/dist ./_site
 
 blog-publish: blog-build
 	git switch $(BRANCH_DEST)

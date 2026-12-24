@@ -1,0 +1,29 @@
+<article class="prose dark:prose-invert">
+    <slot />
+</article>
+
+<style>
+    .prose {
+        @apply max-w-none
+        /* Size Modifiers: https://github.com/tailwindlabs/tailwindcss-typography#size-modifiers */
+        /* Color Themes: https://github.com/tailwindlabs/tailwindcss-typography#color-modifiers */
+    }
+    .prose :global(h1::before) {
+        content: "# ";
+    }
+    .prose :global(h2::before) {
+        content: "## ";
+    }
+    .prose :global(h3::before) {
+        content: "### ";
+    }
+    .prose :global(h4::before) {
+        content: "#### ";
+    }
+    .prose :global(h5::before) {
+        content: "##### ";
+    }
+    .prose :global(h6::before) {
+        content: "###### ";
+    }
+</style>
