@@ -1,0 +1,26 @@
+---
+export const prerender = true
+
+import DefaultPageLayout from '$/layouts/default.astro'
+import MediaPreviewList from '$/components/MediaPreviewList.astro'
+import { SITE } from '../config'
+import localMedia from '../data/astro-media.json'
+import { toFeedToJsonUrl, toMediaFormatFromFeed2JsonUrl } from '../utils/media-yt-feed'
+
+/* Astro Ink's Media settings */
+
+/* The usual stuff...*/
+
+let title = 'Videos & Screencasts';
+let description = 'All the great videos on Astro we could find for ya!'
+
+// Media come from the YT channel's feed if a channelId is present, otherwise from the bundled JSON
+const allPosts = SITE.ytChannelId
+    ? toMediaFormatFromFeed2JsonUrl(await (await fetch(toFeedToJsonUrl(SITE.ytChannelId))).json())
+    : localMedia
+
+const sortedPosts = [...allPosts].sort((a, b) => new Date(b.date) - new Date(a.date))
+---
+<DefaultPageLayout content={{ title, description }}>
+    <MediaPreviewList posts={sortedPosts} />
+</DefaultPageLayout>
